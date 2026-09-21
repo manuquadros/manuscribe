@@ -411,6 +411,44 @@ class TestFigureDivSequence:
             ]
 
 
+class TestPageCornerBadge:
+    """A publisher badge fused to a page corner (Crossmark's "Check for
+    updates" icon, an OA lock, a journal wordmark) is not article content and
+    must not surface as a bare, uncaptioned figure."""
+
+    _BADGE = (
+        '<div data-bbox="870 90 918 128" data-label="Image">'
+        '<img alt="Check for updates icon"/></div>'
+    )
+
+    def test_cornered_badge_produces_no_blocks(self) -> None:
+        assert parse_chandra_response(self._BADGE, _page()) == []
+
+    def test_cornered_badge_absent_from_assembled_body(self) -> None:
+        page = _ARTICLE_PAGE + self._BADGE
+        html, _, _ = _assemble_chandra_document([page], [_page()])
+        _assert_article_rendered(html)
+        assert "Check for updates" not in html
+        assert _body(html).count("<figure") == 1
+
+    def test_small_centered_image_still_becomes_a_figure(self) -> None:
+        # Small alone isn't the gate — a small figure nowhere near a corner
+        # (an inline chemical structure, a compact chart) must still survive.
+        raw = '<div data-bbox="475 475 525 525" data-label="Image"><img alt="x"/></div>'
+        blocks = parse_chandra_response(raw, _page())
+        assert [b.kind for b in blocks] == [BlockKind.FIGURE]
+
+    def test_cornered_image_with_a_caption_still_becomes_a_figure(self) -> None:
+        # Cornered alone isn't the gate either — real content beside the crop
+        # (a caption, a label) means it isn't decorative.
+        raw = (
+            '<div data-bbox="870 90 918 128" data-label="Image">'
+            '<img alt="Fig. 9 inset"/><p>Figure 9. Detail view.</p></div>'
+        )
+        blocks = parse_chandra_response(raw, _page())
+        assert [b.kind for b in blocks] == [BlockKind.FIGURE, BlockKind.PARAGRAPH]
+
+
 def _div(label: str, inner: str, y0: int, y1: int) -> str:
     return f'<div data-bbox="0 {y0} 1000 {y1}" data-label="{label}">{inner}</div>'
 

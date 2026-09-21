@@ -24,6 +24,7 @@ from PIL import Image  # noqa: TC002 — beartype reads annotations at runtime
 
 from manuscribe.pipeline.block import _FIGURE_LABELS, Block
 from manuscribe.pipeline.figures import (
+    _BBOX_NORM_MAX,
     ImageSink,
     _base64_src,
     _clamp_bbox,
@@ -77,6 +78,40 @@ _VOID_TAGS = frozenset({"br", "col", "hr", "img", "input", "source", "wbr"})
 # escaped text.  Anchored at the end and unable to cross a ">", so it only ever
 # eats the tail left after the last complete element.
 _TRUNCATED_TAG_RE = re.compile(r"<(?:[/a-zA-Z][^>]*)?\Z")
+
+
+# A publisher badge fused to a page corner (Crossmark's "Check for updates"
+# icon, an OA lock, a journal wordmark) reaches chandra as a tiny, caption-free
+# Image/Figure div hugging one edge pair. Geometry catches any such badge
+# regardless of what boilerplate wording a given publisher's icon carries,
+# where a fixed alt-text list would silently miss the next one. Both
+# thresholds are on the div's own [0, _BBOX_NORM_MAX] normalized bbox, so they
+# hold across page sizes/DPI the same way the bbox convention itself does.
+_BADGE_MAX_DIM = 80  # widest real content is a full column; a badge is a corner icon
+_BADGE_CORNER_MARGIN = 150  # how close to an edge counts as "in that corner"
+
+
+def _is_page_corner_badge(bbox: tuple[int, int, int, int], inner_html: str) -> bool:
+    """A small, caption-free div hugging one of the page's four corners.
+
+    Size and corner position must both hold, and the div must carry nothing
+    beside its image(s) — a small figure away from any corner, and a cornered
+    one with a caption or label, are each real content the badge case is not.
+    """
+    x0, y0, x1, y1 = bbox
+    lo_x, hi_x = min(x0, x1), max(x0, x1)
+    lo_y, hi_y = min(y0, y1), max(y0, y1)
+    if hi_x - lo_x > _BADGE_MAX_DIM or hi_y - lo_y > _BADGE_MAX_DIM:
+        return False
+    near_corner_x = (
+        lo_x <= _BADGE_CORNER_MARGIN or _BBOX_NORM_MAX - hi_x <= _BADGE_CORNER_MARGIN
+    )
+    near_corner_y = (
+        lo_y <= _BADGE_CORNER_MARGIN or _BBOX_NORM_MAX - hi_y <= _BADGE_CORNER_MARGIN
+    )
+    if not (near_corner_x and near_corner_y):
+        return False
+    return not _strip_img_tags(inner_html).strip()
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +254,13 @@ def _figure_div_blocks(
     *inside* a div carries no label of its own — unlike the div, which
     :meth:`Block.from_chandra_div` maps from the label chandra gave it.
     """
+    if _is_page_corner_badge(div.bbox, div.inner_html):
+        _log.info(
+            "declining chandra %s div %r as a decorative page-corner badge",
+            div.label,
+            div.bbox,
+        )
+        return []
     # The response is untyped model output, so the box is clamped to the page
     # before it is measured: that reduces an off-page box to one Pillow can crop
     # (unclamped, a runaway coordinate is an unbounded allocation, and past

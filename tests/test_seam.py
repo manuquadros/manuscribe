@@ -685,6 +685,52 @@ class TestOcrSeam:
         with pytest.raises(OcrUnavailableError):
             _ocr_pages([_fake_image(8, 8), _fake_image(9, 8)], ocr, concurrency=2)
 
+    def test_ocr_pages_reports_progress_per_page(self) -> None:
+        import threading
+
+        import httpx
+
+        from manuscribe.pipeline.model import OcrModel, _ocr_pages
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "ok"}}]}
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        ocr = OcrModel(client=client, base_url="http://srv/v1", model="lightonocr")
+        images = [_fake_image(8, 8) for _ in range(6)]
+        lock = threading.Lock()
+        calls: list[tuple[int, int]] = []
+
+        def on_page_done(done: int, total: int) -> None:
+            with lock:
+                calls.append((done, total))
+
+        result = _ocr_pages(images, ocr, concurrency=3, on_page_done=on_page_done)
+
+        assert result == ["ok"] * 6
+        # One call per page, every call against the same total; concurrent
+        # completion order is not fixed, but the done counts are exactly 1..6.
+        assert len(calls) == 6
+        assert {total for _, total in calls} == {6}
+        assert sorted(done for done, _ in calls) == list(range(1, 7))
+
+    def test_ocr_pages_no_callback_when_none(self) -> None:
+        import httpx
+
+        from manuscribe.pipeline.model import OcrModel, _ocr_pages
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "ok"}}]}
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        ocr = OcrModel(client=client, base_url="http://srv/v1", model="lightonocr")
+        # Omitting on_page_done must not change the result — the default path.
+        assert _ocr_pages([_fake_image(8, 8)], ocr) == ["ok"]
+
     def test_ocr_model_context_manager_closes_client(self) -> None:
         import httpx
 

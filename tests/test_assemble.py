@@ -215,3 +215,75 @@ class TestUntrustedImageSrc:
             [md], [img], None, lambda _b, _m: "https://cdn.example/store/fig1.png"
         )
         assert '<img src="https://cdn.example/store/fig1.png"' in html
+
+
+class TestOcrDocumentPagesProgress:
+    """``_ocr_document_pages`` reports progress against the document's full page
+    count, with any leading skipped pages already counted done — see
+    ``on_page_done`` on :func:`lightonocr_pdf_to_document`."""
+
+    def test_reports_skip_offset_then_climbs_to_total(self, monkeypatch) -> None:
+        from unittest.mock import MagicMock
+
+        import httpx
+
+        from manuscribe.pipeline.assemble import _ocr_document_pages
+        from manuscribe.pipeline.layers import _DocumentLayers
+        from manuscribe.pipeline.model import OcrModel
+
+        # Two leading pages are skipped by the (real, unmocked) skip detector;
+        # what matters here is only that _ocr_document_pages reports the skip
+        # against the full page count, so the detector itself is stubbed out.
+        monkeypatch.setattr(
+            "manuscribe.pipeline.assemble._leading_image_only_pages",
+            lambda layers: 2,
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "ok"}}]}
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        ocr = OcrModel(client=client, base_url="http://srv/v1", model="lightonocr")
+        images = [_fake_image(8, 8) for _ in range(5)]
+        calls: list[tuple[int, int]] = []
+
+        result = _ocr_document_pages(
+            images,
+            MagicMock(spec=_DocumentLayers),
+            ocr,
+            on_page_done=lambda done, total: calls.append((done, total)),
+        )
+
+        assert result == ["", "", "ok", "ok", "ok"]
+        # First call reports the 2 skipped pages as already done, before any OCR
+        # request goes out; the 3 OCR'd pages then climb from there to the PDF's
+        # full page count of 5 — never the post-skip subset (3).
+        assert calls[0] == (2, 5)
+        assert sorted(calls[1:]) == [(3, 5), (4, 5), (5, 5)]
+
+    def test_no_callback_when_none(self, monkeypatch) -> None:
+        from unittest.mock import MagicMock
+
+        import httpx
+
+        from manuscribe.pipeline.assemble import _ocr_document_pages
+        from manuscribe.pipeline.layers import _DocumentLayers
+        from manuscribe.pipeline.model import OcrModel
+
+        monkeypatch.setattr(
+            "manuscribe.pipeline.assemble._leading_image_only_pages",
+            lambda layers: 0,
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "ok"}}]}
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        ocr = OcrModel(client=client, base_url="http://srv/v1", model="lightonocr")
+        images = [_fake_image(8, 8), _fake_image(9, 8)]
+        result = _ocr_document_pages(images, MagicMock(spec=_DocumentLayers), ocr)
+        assert result == ["ok", "ok"]

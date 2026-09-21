@@ -1066,7 +1066,10 @@ def _recover_from_text_layer(
 
 
 def _ocr_document_pages(
-    images: list[Image.Image], layers: _DocumentLayers, ocr: OcrModel
+    images: list[Image.Image],
+    layers: _DocumentLayers,
+    ocr: OcrModel,
+    on_page_done: Callable[[int, int], None] | None = None,
 ) -> list[str]:
     """OCR the article pages, skipping the leading image-only ad/cover pages.
 
@@ -1081,9 +1084,21 @@ def _ocr_document_pages(
     ``_leading_pages_to_skip_md`` — a *distinct, coarser* skip that re-scans for the
     first page carrying an article-start heading — just as an OCR'd-but-heading-less
     cover would have been.  A document with no leading ad (``skip`` == 0) OCRs every
-    page as before."""
+    page as before.
+
+    :param on_page_done: Forwarded to ``_ocr_pages``, but reported against the
+        document's full page count rather than the post-skip subset, and with the
+        skipped pages already counted done — so a caller watching progress sees it
+        start at ``skip`` (not 0) and climb to ``len(images)``, matching what the PDF
+        actually has, not just what gets OCR'd.
+    """
     skip = _leading_image_only_pages(layers)
-    return [""] * skip + _ocr_pages(images[skip:], ocr)
+    total = len(images)
+    progress: Callable[[int, int], None] | None = None
+    if on_page_done is not None:
+        on_page_done(skip, total)
+        progress = lambda done, _total: on_page_done(skip + done, total)  # noqa: E731
+    return [""] * skip + _ocr_pages(images[skip:], ocr, on_page_done=progress)
 
 
 def lightonocr_pdf_to_document(
@@ -1094,6 +1109,7 @@ def lightonocr_pdf_to_document(
     model: str | None = None,
     image_dir: Path | None = None,
     encode_image: ImageSink | None = None,
+    on_page_done: Callable[[int, int], None] | None = None,
 ) -> ParsedDocument:
     """Parse a PDF into HTML plus structured metadata with the OCR engine the
     connection bundle names (``ocr.engine``: LightOnOCR-2-1B-bbox or chandra-ocr-2).
@@ -1113,6 +1129,11 @@ def lightonocr_pdf_to_document(
             when ``image_dir`` is set.  Pass a sink to store the bytes elsewhere (e.g.
             an asset store) and return a served URL.  Takes precedence over
             ``image_dir``.
+        on_page_done: Called as ``on_page_done(pages_done, pages_total)``, first as
+            soon as ``pages_total`` is known (before OCR starts, with any leading
+            ad/cover pages already counted done), then once per page as its OCR
+            finishes, from whichever worker thread finished it. ``None`` (default)
+            reports nothing, at no extra cost.
 
     Returns:
         A :class:`ParsedDocument` carrying the HTML, plain-text title/byline, and the
@@ -1137,7 +1158,9 @@ def lightonocr_pdf_to_document(
         # (opened once, not once each); assembly needs no text layer, so it closes
         # before assembly runs.
         with _DocumentLayers.open(pdf_path) as layers:
-            pages_raw = _ocr_document_pages(images, layers, ocr)
+            pages_raw = _ocr_document_pages(
+                images, layers, ocr, on_page_done=on_page_done
+            )
             if ocr.engine is OcrEngine.CHANDRA:
                 start = _leading_pages_to_skip_html(pages_raw)
             else:

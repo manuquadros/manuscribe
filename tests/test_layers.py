@@ -86,7 +86,11 @@ class TestOcrDocumentPagesSkip:
 
         seen: list[list[Image.Image]] = []
 
-        def _spy(images: list[Image.Image], ocr: object) -> list[str]:
+        def _spy(
+            images: list[Image.Image],
+            ocr: object,
+            on_page_done: object = None,
+        ) -> list[str]:
             seen.append(images)
             return [f"page-{i}" for i in range(len(images))]
 
@@ -116,7 +120,11 @@ class TestOcrDocumentPagesSkip:
 
         seen: list[list[Image.Image]] = []
 
-        def _spy(images: list[Image.Image], ocr: object) -> list[str]:
+        def _spy(
+            images: list[Image.Image],
+            ocr: object,
+            on_page_done: object = None,
+        ) -> list[str]:
             seen.append(images)
             return ["md"] * len(images)
 

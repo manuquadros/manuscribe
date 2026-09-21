@@ -15,8 +15,10 @@ import logging
 import os
 import random
 import re
+import threading
 import time
 import warnings
+from collections.abc import Callable  # noqa: TC003 — beartype reads annotations
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from enum import Enum
@@ -748,6 +750,7 @@ def _ocr_pages(
     ocr: OcrModel,
     max_new_tokens: int | None = None,
     concurrency: int | None = None,
+    on_page_done: Callable[[int, int], None] | None = None,
 ) -> list[str]:
     """OCR page images via the vLLM server, returning their raw responses in page
     order.
@@ -767,6 +770,12 @@ def _ocr_pages(
     ``[f.result() for f in futures]`` — the latter blocks in *submission* order, so a
     fast failure on a late page would wait out an earlier slow page first.
 
+    :param on_page_done: Called as ``on_page_done(completed, total)`` from whichever
+        worker thread finishes a page, after each page that OCRs successfully — never
+        for one that raises. Fires from inside the submitted task, not from the
+        ``wait`` loop above, so it never changes the fast-fail behaviour; the caller
+        is responsible for making it thread-safe against concurrent calls.
+
     Output is semantically equivalent to the serial path but not byte-identical
     across runs: continuous batching means batch composition now varies with
     request timing, jittering the low-order bits (mostly figure bbox digits).  The
@@ -776,9 +785,23 @@ def _ocr_pages(
     if not images:
         return []
     limit = ocr.concurrency if concurrency is None else max(1, concurrency)
+    total = len(images)
+    lock = threading.Lock()
+    completed = 0
+
+    def ocr_one(img: Image.Image) -> str:
+        result = _ocr_page(img, ocr, max_new_tokens)
+        if on_page_done is not None:
+            nonlocal completed
+            with lock:
+                completed += 1
+                done_count = completed
+            on_page_done(done_count, total)
+        return result
+
     pool = ThreadPoolExecutor(max_workers=min(limit, len(images)))
     try:
-        futures = [pool.submit(_ocr_page, img, ocr, max_new_tokens) for img in images]
+        futures = [pool.submit(ocr_one, img) for img in images]
         done, _ = wait(futures, return_when=FIRST_EXCEPTION)
         for future in futures:
             # Only completed futures are inspected (.exception()/.result() on a

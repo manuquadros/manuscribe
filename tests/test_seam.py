@@ -565,6 +565,74 @@ class TestOcrSeam:
         assert len(calls) == 2
         assert first_pass_budget < calls[1] < full_window_budget
 
+    def test_decode_loop_two_bursts_retries_off_the_later_onset(self) -> None:
+        import json
+
+        import httpx
+
+        from manuscribe.pipeline.model import (
+            OcrModel,
+            _decode_loop_retry_budget,
+            _first_pass_new_tokens,
+            _ocr_page,
+        )
+
+        # An early short-lived over-threshold burst (a genuinely repeated
+        # table fragment) precedes real prose and the much larger later burst
+        # that actually exhausts the budget. The bounded retry must be sized
+        # off the later onset -- the real content preceding the actual loop
+        # -- not the early decoy's, which would understate it and size the
+        # retry budget too small.
+        leading = "Some real prose opens the page before anything repeats at all. "
+        early_decoy = "<tr><td>N/A</td></tr>" * 5
+        prefix = (
+            "Real prose describing the finding on this page in careful, "
+            "ordinary detail. " * 5
+        )[:400]
+        content = leading + early_decoy + prefix + "<p>Loop</p>" * 39
+        clean_retry = (
+            prefix + "and the recovered tail finishes the caption in full this time, "
+            "describing the specimen completely without interruption."
+        )
+        calls: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(json.loads(request.content)["max_tokens"])
+            body, reason = (
+                (content, "length") if len(calls) == 1 else (clean_retry, "stop")
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {"message": {"content": body}, "finish_reason": reason}
+                    ],
+                    "usage": {"prompt_tokens": 100},
+                },
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        ocr = OcrModel(
+            client=client,
+            base_url="http://srv/v1",
+            model="lightonocr",
+            context_len=2048,
+        )
+        first_pass_budget = _first_pass_new_tokens(ocr.context_len)
+        correct_onset = len(leading) + len(early_decoy) + len(prefix)
+        wrong_onset = len(leading)
+        expected_budget = _decode_loop_retry_budget(
+            correct_onset, content, first_pass_budget
+        )
+        budget_off_the_decoy = _decode_loop_retry_budget(
+            wrong_onset, content, first_pass_budget
+        )
+        assert expected_budget != budget_off_the_decoy
+
+        assert _ocr_page(_fake_image(8, 8), ocr) == clean_retry
+        assert len(calls) == 2
+        assert calls[1] == expected_budget
+
     def test_ocr_pages_preserves_order_under_concurrency(self) -> None:
         import json
 
@@ -1058,6 +1126,26 @@ class TestDecodeLoopOnset:
         from manuscribe.pipeline.model import _decode_loop_onset
 
         assert _decode_loop_onset("<p>one</p><p>two</p><p>three</p>") is None
+
+    def test_two_bursts_picks_the_later_run_not_the_first(self) -> None:
+        from manuscribe.pipeline.model import _decode_loop_onset
+
+        # An early, short-lived over-threshold burst (e.g. a genuinely repeated
+        # table fragment) is followed by more real content and then a much
+        # larger burst that reaches the end of the response — the one that
+        # actually explains the truncation. The onset must be the later run's,
+        # not the first qualifying run encountered.
+        leading = "Some real prose opens the page before anything repeats at all. "
+        early_decoy = "<tr><td>N/A</td></tr>" * 5
+        middle = (
+            "More real prose sits between the two bursts, distinct content "
+            "that is never repeated anywhere else in this response. "
+        )
+        late_loop = "<p>Loop</p>" * 12
+        content = leading + early_decoy + middle + late_loop
+
+        expected_onset = len(leading) + len(early_decoy) + len(middle)
+        assert _decode_loop_onset(content) == expected_onset
 
 
 class TestOcrTransientRetry:

@@ -596,29 +596,43 @@ def _decode_loop_onset(content: str) -> int | None:
     or ``None`` when there is nothing worth recovering ahead of it.
 
     Walks the same ``_ELEMENT_RE`` matches ``_looks_like_decode_loop`` collapses
-    to decide *whether* a response is a loop, but reports *where* the first
+    to decide *whether* a response is a loop, but reports *where* an
     over-threshold run of identical adjacent elements starts instead of
     collapsing it — generalising to any repeated unit's shape or length, since
     it is driven entirely by what actually repeats in this response.
 
-    Returns ``None`` both when no such run exists (``content`` isn't a decode
-    loop by this measure) and when the run's onset is closer to the start of
-    ``content`` than one instance of the repeated unit is long — i.e. under one
-    full repeat separates "the start of the response" from "the loop", too
-    little to call it real content distinct from the loop's own noise.
+    A truncated response can carry more than one over-threshold run — e.g. a
+    short-lived repeated table fragment followed, after more real content, by
+    the much larger run that actually exhausted the token budget. Truncation
+    happens where generation stopped, so the run that explains it is the one
+    nearest the end of ``content``, not the first one encountered; among every
+    qualifying run this picks the *last* one found scanning left to right.
+    Since ``_ELEMENT_RE`` matches never overlap, each run starts strictly after
+    the previous one ends, so the last qualifying run is also the one whose
+    matches reach furthest toward the end of ``content``.
+
+    Returns ``None`` both when no qualifying run exists (``content`` isn't a
+    decode loop by this measure) and when the chosen run's onset is closer to
+    the start of ``content`` than one instance of its repeated unit is long —
+    i.e. under one full repeat separates "the start of the response" from "the
+    loop", too little to call it real content distinct from the loop's own
+    noise.
     """
     matches = list(_ELEMENT_RE.finditer(content))
     i = 0
+    chosen: re.Match[str] | None = None
     while i < len(matches):
         key = matches[i].group()
         j = i + 1
         while j < len(matches) and matches[j].group() == key:
             j += 1
         if j - i > _MAX_IDENTICAL_ELEMENT_RUN:
-            onset = matches[i].start()
-            return onset if onset >= len(key) else None
+            chosen = matches[i]
         i = j
-    return None
+    if chosen is None:
+        return None
+    onset = chosen.start()
+    return onset if onset >= len(chosen.group()) else None
 
 
 def _decode_loop_retry_budget(onset: int, content: str, first_pass_budget: int) -> int:

@@ -182,6 +182,11 @@ _HTML_TAG_RE = re.compile(r"</?\w[^>]*>")
 # a roman list item "(i)" has the same shape but must stay intact so its letter is
 # not italicised as a variable.
 _STEREODESCRIPTOR_RE = re.compile(r"\(\s*[RSEZ](?:\s*[,/]\s*[RSEZ])*\s*\)")
+# Display math ("$$E = mc^2$$"): the inner "$…$" pairing below would otherwise
+# match past the doubled delimiters, leaving a stray '$' on each side.  Full math
+# rendering is out of scope (a later MathJax option, per _latex_span_to_html), so
+# a display-math span is left entirely literal rather than partially converted.
+_DISPLAY_MATH_RE = re.compile(r"(\${2}.+?\${2})", re.DOTALL)
 
 
 def _is_inline_math_span(content: str) -> bool:
@@ -369,6 +374,51 @@ def _convert_undelimited(text: str) -> str:
     return "".join(parts)
 
 
+def _convert_dollar_span(space: str, content: str) -> str | None:
+    """Convert one ``$…$`` pair's content, or ``None`` when it isn't math and the
+    delimiters must stay literal."""
+    if not _LATEX_MATH_RE.search(content):
+        stripped = content.strip()
+        if _BARE_NUMBER_RE.fullmatch(stripped):
+            return space + stripped
+        if _is_inline_math_span(content):
+            return space + _latex_span_to_html(content)
+        return None
+    html = _latex_span_to_html(content)
+    if space and content.lstrip()[:1] in ("^", "_"):
+        return html
+    return space + html
+
+
+def _convert_single_dollar_spans(text: str) -> str:
+    """Pair and convert ``$…$`` spans left to right.
+
+    A rejected pair (its content isn't math) must not consume its *closing* '$':
+    that '$' is often the real opener of the next span ("costs $5 …, and $K_m$"
+    pairs the currency '$' with $K_m$'s opener first, rejects it, and — if the
+    whole match were consumed — would strand "K_m$" with no '$' left to open it).
+    Resuming the search right after the rejected pair's *opening* '$' instead
+    leaves its closing '$' free to re-pair with what follows.
+    """
+    out: list[str] = []
+    pos = 0
+    while True:
+        m = _LATEX_SPAN_RE.search(text, pos)
+        if not m:
+            out.append(text[pos:])
+            break
+        converted = _convert_dollar_span(m.group(1), m.group(2))
+        if converted is not None:
+            out.append(text[pos : m.start()])
+            out.append(converted)
+            pos = m.end()
+            continue
+        dollar_pos = m.start() + len(m.group(1))
+        out.append(text[pos : dollar_pos + 1])
+        pos = dollar_pos + 1
+    return "".join(out)
+
+
 def _latex_to_html(text: str) -> str:
     """Replace each inline ``$…$`` *math* span with deterministic HTML, then reduce
     the unambiguous TeX the model emitted without delimiters
@@ -376,23 +426,11 @@ def _latex_to_html(text: str) -> str:
 
     Runs on the markdown *before* parsing so the emitted ``<sub>``/``<sup>`` pass
     through as raw HTML and the ``_`` inside ``V_{max}`` isn't read as emphasis.
-    Spans without any TeX markup are left verbatim.
+    Spans without any TeX markup are left verbatim. A ``$$…$$`` display-math span
+    is left entirely literal (:data:`_DISPLAY_MATH_RE`) rather than fed through the
+    inline pairing, which would otherwise match its inner ``$…$`` and strand a
+    stray '$' on each side.
     """
-
-    def replace(m: re.Match[str]) -> str:
-        space, content = m.group(1), m.group(2)
-        if not _LATEX_MATH_RE.search(content):
-            stripped = content.strip()
-            if _BARE_NUMBER_RE.fullmatch(stripped):
-                return space + stripped
-            if _is_inline_math_span(content):
-                return space + _latex_span_to_html(content)
-            return m.group(0)
-        html = _latex_span_to_html(content)
-        if space and content.lstrip()[:1] in ("^", "_"):
-            return html
-        return space + html
-
     # Unwrap a supplementary-label span ("$\S4$" → "S4") before the generic span pass,
     # so the identifier stays plain rather than being math-variable italicised; and the
     # literal-section-sign form of the same misread ("§4 Fig." → "S4 Fig.").  Both run
@@ -405,4 +443,8 @@ def _latex_to_html(text: str) -> str:
         lambda m: "S" + m.group(1).translate(_MD_EMPHASIS_ESCAPE), text
     )
     text = _LITERAL_S_LABEL_RE.sub(r"\1S", text)
-    return _convert_undelimited(_LATEX_SPAN_RE.sub(replace, text))
+
+    parts = _DISPLAY_MATH_RE.split(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = _convert_undelimited(_convert_single_dollar_spans(parts[i]))
+    return "".join(parts)

@@ -252,6 +252,25 @@ class TestLatexToHtml:
             == "<td>$a</td><td>cost $5</td>"
         )
 
+    def test_stray_currency_before_math_span_does_not_desync_pairing(self) -> None:
+        from manuscribe.pipeline.latex import _latex_to_html
+
+        # A currency '$' earlier in the text spuriously pairs with the next '$'
+        # (the real math span's opener); rejecting that bogus pair must not consume
+        # its closing '$' too, or the real span after it is left with only one '$'
+        # and never converts.
+        assert _latex_to_html("costs $5 per sample, and $K_m$ was 3 mM.") == (
+            "costs $5 per sample, and <em>K</em><sub>m</sub> was 3 mM."
+        )
+
+    def test_display_math_left_literal(self) -> None:
+        from manuscribe.pipeline.latex import _latex_to_html
+
+        # "$$…$$" is display math (out of scope); feeding it through the inline
+        # '$…$' pairing would match its inner span and strand a stray '$' on each
+        # side ("$<em>E</em> = mc²$"), so it is left entirely untouched instead.
+        assert _latex_to_html("$$E = mc^2$$") == "$$E = mc^2$$"
+
     def test_single_letter_variables_italicised(self) -> None:
         from manuscribe.pipeline.latex import _latex_to_html
 

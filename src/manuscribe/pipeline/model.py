@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import os
 import random
 import re
@@ -32,6 +33,8 @@ from manuscribe.pipeline.text import (
     _MAX_IDENTICAL_ELEMENT_RUN,
     _collapse_repeated_elements,
 )
+
+_log = logging.getLogger(__name__)
 
 _DEFAULT_BASE_URL = "http://127.0.0.1:8000/v1"
 _DEFAULT_MODEL = "lightonocr"
@@ -280,6 +283,16 @@ def load_ocr_model(
     if engine is None:
         probed = _parse_server_engine(payload)
         engine = probed if probed is not None else OcrEngine.LIGHTONOCR
+    _log.info(
+        "OCR seam ready: base_url=%s model=%s engine=%s context_len=%d "
+        "concurrency=%d request_timeout=%.1fs",
+        base_url,
+        model,
+        engine.value,
+        context_len,
+        concurrency,
+        request_timeout,
+    )
     return OcrModel(
         client=client,
         base_url=base_url,
@@ -513,7 +526,16 @@ def _request_ocr(encoded: str, ocr: OcrModel, max_new_tokens: int) -> httpx.Resp
         except httpx.HTTPError as exc:
             if not _is_retryable_ocr_error(exc) or attempt >= _MAX_OCR_RETRIES:
                 raise _ocr_request_failure(exc, ocr.base_url) from exc
-            time.sleep(_retry_delay(exc, attempt))
+            delay = _retry_delay(exc, attempt)
+            _log.debug(
+                "OCR request to %s failed (%s); retrying in %.2fs (attempt %d/%d)",
+                ocr.base_url,
+                exc,
+                delay,
+                attempt + 1,
+                _MAX_OCR_RETRIES,
+            )
+            time.sleep(delay)
     raise AssertionError("unreachable: OCR retry loop exited without return/raise")
 
 
@@ -665,6 +687,7 @@ def _ocr_page(
     if _looks_like_decode_loop(content):
         onset = _decode_loop_onset(content)
         if onset is None:
+            _log.debug("page truncated in an unbounded decode loop; declining retry")
             return content
         retry_budget = min(
             _decode_loop_retry_budget(onset, content, budget), full_window_budget
@@ -673,9 +696,16 @@ def _ocr_page(
         retry_budget = full_window_budget
     if retry_budget <= budget:
         return content
+    _log.info(
+        "page truncated (finish_reason=length); re-OCRing with budget %d (first "
+        "pass was %d)",
+        retry_budget,
+        budget,
+    )
     try:
         retried, _, _ = _post_ocr_page(encoded, ocr, retry_budget)
     except OcrUnavailableError:
+        _log.debug("length-retry failed; keeping truncated first pass", exc_info=True)
         # The retry's budget can be several times the first pass's, on the same
         # fixed request_timeout — so a page whose first pass was merely slow (not
         # looping) can time out here where it would have finished at the smaller

@@ -2,6 +2,7 @@
 
 import base64
 import io
+import logging
 from pathlib import Path
 
 import pytest
@@ -270,6 +271,40 @@ class TestOcrSeam:
         assert calls[0] == 2048
         # The retry claims the full remaining window, not just another fixed block.
         assert calls[1] == 8192 - 2500 - 64
+
+    def test_length_retry_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A page truncation and its re-OCR must be visible in the logs — an
+        operator watching a worker's log stream has no other way to tell a slow
+        document from one silently retrying a truncated page."""
+        import json
+
+        import httpx
+
+        from manuscribe.pipeline.model import OcrModel, _ocr_page
+
+        calls: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            calls.append(body["max_tokens"])
+            content, reason = (
+                ("truncated", "length") if len(calls) == 1 else ("full text", "stop")
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {"message": {"content": content}, "finish_reason": reason}
+                    ],
+                    "usage": {"prompt_tokens": 2500},
+                },
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        ocr = OcrModel(client=client, base_url="http://srv/v1", model="lightonocr")
+        with caplog.at_level(logging.INFO, logger="manuscribe.pipeline.model"):
+            assert _ocr_page(_fake_image(8, 8), ocr) == "full text"
+        assert "re-OCRing" in caplog.text
 
     def test_first_pass_budget_follows_the_served_window(self) -> None:
         """The first pass is a share of the window, so the per-model max-model-len
@@ -654,6 +689,26 @@ class TestOcrSeam:
         assert seen["url"] == "http://envhost:9/v1/models"
         assert ocr.model == "envmodel"
         ocr.close()
+
+    def test_load_ocr_model_logs_resolved_settings(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The context window, concurrency and timeout an operator can't see any
+        other way (they're resolved once, here, from env/probe) must reach the
+        log — otherwise a misconfigured deployment is only diagnosable by reading
+        source."""
+        import httpx
+
+        from manuscribe.pipeline.model import load_ocr_model
+
+        self._patch_client(
+            monkeypatch, lambda r: httpx.Response(200, json={"data": []})
+        )
+        with caplog.at_level(logging.INFO, logger="manuscribe.pipeline.model"):
+            ocr = load_ocr_model(base_url="http://srv/v1", model="m")
+        ocr.close()
+        assert "context_len=" in caplog.text
+        assert "concurrency=" in caplog.text
 
     def test_load_ocr_model_stores_resolved_concurrency(
         self, monkeypatch: pytest.MonkeyPatch

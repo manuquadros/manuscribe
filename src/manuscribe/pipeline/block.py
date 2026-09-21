@@ -111,6 +111,9 @@ class Block:
 
     @staticmethod
     def of(html: str, *, source_page: int | None = None) -> Block:
+        """Build a ``Block`` from raw HTML, deriving ``kind`` by sniffing the
+        markup itself (contrast :meth:`Block.from_chandra_div`, where the label
+        is given)."""
         kind = _classify_kind(html)
         heading_level: int | None = None
         inner: str | None = None
@@ -132,8 +135,8 @@ class Block:
     ) -> Block:
         """Build a ``Block`` once ``kind``/``heading_level``/``inner`` are known,
         deriving the remaining fields from ``html`` the same way regardless of
-        which constructor (:meth:`of`'s HTML-sniffing, :meth:`from_chandra_div`'s
-        explicit label mapping) determined them."""
+        which constructor (:meth:`Block.of`'s HTML-sniffing,
+        :meth:`Block.from_chandra_div`'s explicit label mapping) determined them."""
         sentence_source = inner if inner is not None else html
         return Block(
             html=html,
@@ -155,8 +158,8 @@ class Block:
         data-label="...">...</div>``, given its label and already-unwrapped inner
         HTML (see ``pipeline.chandra._iter_divs``).
 
-        Unlike :meth:`of`, the block's kind comes directly from ``label`` — chandra
-        already tells you the kind, so there is no HTML-sniffing here. Returns
+        Unlike :meth:`Block.of`, the block's kind comes directly from ``label`` —
+        chandra already tells you the kind, so there is no HTML-sniffing here. Returns
         ``None`` for ``Page-Header``/``Page-Footer`` (pure running furniture in
         every sample gathered — see ``spike_results/chandra_ocr2_phase1_fidelity.md``
         and the ingestion-adapter design ticket), which drop at ingestion instead

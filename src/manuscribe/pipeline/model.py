@@ -477,9 +477,11 @@ def _ocr_request_failure(exc: httpx.HTTPError, base_url: str) -> ManuscribeError
     A non-retryable 4xx is the server rejecting the request — an oversized
     ``max_tokens``, a page the vision tower won't take, a model name that doesn't
     exist.  It reproduces on every lease, so surfacing it as the uncapped-retry
-    :class:`OcrUnavailableError` makes the worker re-render and re-send the whole
-    document forever; :class:`OcrResponseError`'s low retry cap turns it into a failed
-    job instead.  408/429 are excluded: they are a timeout and a back-pressure hint,
+    :class:`~manuscribe.pipeline.errors.OcrUnavailableError` makes the worker
+    re-render and re-send the whole document forever;
+    :class:`~manuscribe.pipeline.errors.OcrResponseError`'s low retry cap turns it
+    into a failed job instead.  408/429 are excluded: they are a timeout and a
+    back-pressure hint,
     genuinely transient despite their 4xx class.
     """
     if (

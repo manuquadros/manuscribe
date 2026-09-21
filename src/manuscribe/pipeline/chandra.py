@@ -250,9 +250,11 @@ def _figure_div_blocks(
     than clipping is ``figures.py``'s standing trade-off, and the text is
     recovered either way.
 
-    A node's kind is sniffed from its HTML (:meth:`Block.of`) because content
-    *inside* a div carries no label of its own — unlike the div, which
-    :meth:`Block.from_chandra_div` maps from the label chandra gave it.
+    A node's kind is sniffed from its HTML
+    (:meth:`~manuscribe.pipeline.block.Block.of`) because content *inside* a div
+    carries no label of its own — unlike the div, which
+    :meth:`~manuscribe.pipeline.block.Block.from_chandra_div` maps from the label
+    chandra gave it.
     """
     if _is_page_corner_badge(div.bbox, div.inner_html):
         _log.info(

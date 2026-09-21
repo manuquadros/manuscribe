@@ -258,6 +258,9 @@ _PUBLICATION_METADATA_LABELS = _PUBLICATION_BANNER_LABELS | frozenset(
         "conflicts of interest",
         "provenance and peer review",
         "specialty section",
+        "edited by",
+        "reviewed by",
+        "correspondence",
     }
 )
 # A publication banner the OCR bolds at the very start of a paragraph
@@ -658,12 +661,18 @@ def _classify_parts(blocks: list[Block]) -> _Meta:
 
 def _heading_title(part: str) -> str | None:
     """A heading's section-number-stripped, case-folded title for label-membership
-    tests, or ``None`` when the block isn't a heading.  Shared by the metadata-heading
-    predicates so each tests the same normalized title against its own label set."""
+    tests, or ``None`` when the block isn't a heading.  Also strips a leading
+    footnote marker (chandra's "*Correspondence") and a trailing colon (chandra's
+    "Citation:", "Specialty section:") baked into the heading text itself — neither
+    ever appears in a label a caller tests membership against, so stripping them
+    can only turn a false miss into a match, never the reverse.  Shared by the
+    metadata-heading predicates so each tests the same normalized title against its
+    own label set."""
     heading = _heading_inner(part)
     if heading is None:
         return None
-    return _SECTION_NUMBER_RE.sub("", _visible_text_folded(heading[1]))
+    title = _SECTION_NUMBER_RE.sub("", _visible_text_folded(heading[1]))
+    return title.lstrip(_FOOTNOTE_MARKER_CHARS).removesuffix(":")
 
 
 # Canonical top-level section names that are *never* subsections — used to anchor a

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers import _abstract, _body, _header_h1
+from helpers import _abstract, _body, _header_h1, _metadata
 from PIL import Image
 
 from manuscribe.pipeline.assemble import (
@@ -466,6 +466,47 @@ _ARTICLE_PAGE = (
     + _div("Page-Footer", "<p>1</p>", 960, 1000)
 )
 _AD_PAGE = _div("Text", "<p>Buy our product.</p>", 0, 1000)
+# A Frontiers first-page sidebar: chandra emits each entry as a bare "<h3>Label:</h3>"
+# Section-Header div followed by its value as a sibling Text div, unlike LightOnOCR's
+# single bold "**Label:** value" paragraph for the same content. "*Correspondence:"
+# carries the corresponding-author footnote marker baked into the heading text.
+_SIDEBAR_PAGE = (
+    _div("Section-Header", "<h1>Discovery of a Methanol Dehydrogenase</h1>", 0, 20)
+    + _div(
+        "Text", "<p>Jin-Young Lee<sup>1</sup>, Seung-Goo Lee<sup>2</sup></p>", 20, 40
+    )
+    + _div("Section-Header", "<h2>Abstract</h2>", 40, 60)
+    + _div(
+        "Text",
+        "<p>Bioconversion of C1 chemicals has been widely studied.</p>",
+        60,
+        100,
+    )
+    + _div("Section-Header", "<h3>Edited by:</h3>", 100, 110)
+    + _div(
+        "Text", "<p>Dong-Yup Lee, Sungkyunkwan University, South Korea</p>", 110, 130
+    )
+    + _div("Section-Header", "<h3>Reviewed by:</h3>", 130, 140)
+    + _div("Text", "<p>Some Reviewer, University of Somewhere</p>", 140, 160)
+    + _div("Section-Header", "<h3>*Correspondence:</h3>", 160, 170)
+    + _div("Text", "<p>Seung-Goo Lee, sglee@kribb.re.kr</p>", 170, 190)
+    + _div("Section-Header", "<h3>Specialty section:</h3>", 190, 200)
+    + _div(
+        "Text",
+        "<p>This article was submitted to Synthetic Biology.</p>",
+        200,
+        220,
+    )
+    + _div("Section-Header", "<h3>Citation:</h3>", 220, 230)
+    + _div(
+        "Text",
+        "<p>Lee J-Y (2020) Discovery. Front. Bioeng. Biotechnol. 8:67.</p>",
+        230,
+        250,
+    )
+    + _div("Section-Header", "<h2>Introduction</h2>", 250, 260)
+    + _div("Text", "<p>Mdh is a crucial enzyme for bioconversion.</p>", 260, 300)
+)
 
 
 def _assert_article_rendered(html: str) -> None:
@@ -516,6 +557,31 @@ class TestAssembleChandraDocument:
         assert _leading_pages_to_skip_html([_AD_PAGE, _ARTICLE_PAGE]) == 1
         assert _leading_pages_to_skip_html([_ARTICLE_PAGE]) == 0
         assert _leading_pages_to_skip_html([_AD_PAGE]) == 0
+
+    def test_frontiers_sidebar_headings_pulled_into_panel_with_values(self) -> None:
+        html, _, _ = _assemble_chandra_document([_SIDEBAR_PAGE], [_page()])
+        meta = _metadata(html)
+        for label, value in (
+            ("Edited by:", "Dong-Yup Lee"),
+            ("Reviewed by:", "Some Reviewer"),
+            ("Correspondence:", "sglee@kribb.re.kr"),
+            ("Specialty section:", "submitted to Synthetic Biology"),
+            ("Citation:", "Front. Bioeng. Biotechnol."),
+        ):
+            assert label in meta, label
+            assert value in meta, value
+        body = _body(html)
+        for label in (
+            "Edited by",
+            "Reviewed by",
+            "Correspondence",
+            "Specialty section",
+            "Citation",
+        ):
+            assert label not in body, label
+        abstract = _abstract(html)
+        assert "Bioconversion of C1 chemicals" in abstract
+        assert "Front. Bioeng. Biotechnol." not in abstract
 
 
 class TestEngineDispatch:

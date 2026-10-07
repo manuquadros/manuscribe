@@ -19,10 +19,15 @@ extended blindly into caption, body text, or a neighbouring column.  See the
 from __future__ import annotations
 
 import base64
+import html as _html
 import io
+import json
 import logging
 import re
-from collections.abc import Callable  # noqa: TC003 — beartype reads annotations
+from collections.abc import (
+    Callable,  # noqa: TC003 — beartype reads annotations
+    Sequence,  # noqa: TC003 — beartype reads annotations
+)
 from dataclasses import dataclass
 from pathlib import Path  # noqa: TC003 — beartype reads annotations at runtime
 
@@ -232,14 +237,40 @@ def _file_image_writer(image_dir: Path) -> ImageSink:
     return encode
 
 
+@dataclass(frozen=True)
+class FigureTextLine:
+    """One line of text read from inside a figure: its text and its box as
+    fractions ``(x0, y0, x1, y1)`` of the crop, origin top-left.  ``vertical`` marks
+    a line set bottom-to-top (a rotated axis title)."""
+
+    text: str
+    box: tuple[float, float, float, float]
+    vertical: bool
+
+
+# ``(source_page, region) -> lines``: reads the text inside a figure whose crop is
+# ``region`` — ``(x0, y0, x1, y1)`` as fractions of the page, origin top-left — on
+# page ``source_page`` of the assembled (leading-pages-dropped) document.
+FigureTextReader = Callable[
+    [int, tuple[float, float, float, float]], Sequence[FigureTextLine]
+]
+
+
 def _figure_html(
     crop: Image.Image,
     caption_text: str | None,
     encode_src: ImageSink = _base64_src,
+    text_lines: Sequence[FigureTextLine] = (),
 ) -> str:
     """Return a ``<figure>`` element; ``encode_src`` turns the crop's PNG bytes into
     the ``<img src>`` (an inline data URI by default, a sidecar PNG path with
-    :func:`_file_image_writer`)."""
+    :func:`_file_image_writer`).
+
+    ``text_lines`` ride on the ``<img>`` as a ``data-figure-text`` attribute, not as
+    markup: an attribute is no part of the block's visible text, so the block-stream
+    passes (caption-label sniffing, furniture recurrence) see the figure exactly as
+    they would without it.  :func:`_expand_figure_text` turns it into the overlay
+    once those passes are done."""
     buf = io.BytesIO()
     crop.save(buf, format="PNG")
     src = encode_src(buf.getvalue(), "image/png")
@@ -248,7 +279,82 @@ def _figure_html(
         if caption_text
         else ""
     )
-    return f'<figure><img src="{src}" alt="">{caption_html}</figure>'
+    text_attr = ""
+    if text_lines:
+        payload = {
+            "w": crop.width,
+            "h": crop.height,
+            "lines": [[*line.box, line.vertical, line.text] for line in text_lines],
+        }
+        text_attr = f' data-figure-text="{_html.escape(json.dumps(payload))}"'
+    return f'<figure><img src="{src}" alt=""{text_attr}>{caption_html}</figure>'
+
+
+_FIGURE_TEXT_IMG_RE = re.compile(
+    r'<img src="([^"]*)" alt="" data-figure-text="([^"]*)">'
+)
+# A line's glyphs fill most, not all, of its detected box.
+_GLYPH_HEIGHT_FRACTION = 0.8
+
+
+def _figure_text_spans(payload: object) -> str | None:
+    """The overlay spans for one decoded ``data-figure-text`` payload, or ``None``
+    when it is not the shape :func:`_figure_html` writes."""
+    if not isinstance(payload, dict):
+        return None
+    width, height, lines = payload.get("w"), payload.get("h"), payload.get("lines")
+    if not (isinstance(width, int) and isinstance(height, int) and width > 0):
+        return None
+    if not isinstance(lines, list):
+        return None
+    spans: list[str] = []
+    for line in lines:
+        if not (isinstance(line, list) and len(line) == 6):
+            return None
+        *box, vertical, text = line
+        if not (
+            all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in box)
+            and isinstance(vertical, bool)
+            and isinstance(text, str)
+        ):
+            return None
+        x0, y0, x1, y1 = box
+        # cqw is 1% of the overlay's width; a line's glyph height is its box's short
+        # side — the height of a horizontal line, the width of a vertical one.
+        glyph = (x1 - x0) * 100 if vertical else (y1 - y0) * height / width * 100
+        cls = "figure-text vertical" if vertical else "figure-text"
+        spans.append(
+            f'<span class="{cls}" style="left:{x0 * 100:.2f}%;top:{y0 * 100:.2f}%;'
+            f"width:{(x1 - x0) * 100:.2f}%;height:{(y1 - y0) * 100:.2f}%;"
+            f'font-size:{glyph * _GLYPH_HEIGHT_FRACTION:.3f}cqw">'
+            f"{_html.escape(text)}</span>"
+        )
+    return "".join(spans)
+
+
+def _expand_figure_text(document_html: str) -> str:
+    """Replace each ``<img data-figure-text>`` :func:`_figure_html` wrote with the
+    image plus a transparent, positioned span per line, so the figure's text can be
+    selected and found by in-page search.  Runs after the content sanitizer: the
+    spans are generated here from validated numbers and escaped text, never copied
+    from OCR markup."""
+
+    def expand(match: re.Match[str]) -> str:
+        src = match.group(1)
+        plain = f'<img src="{src}" alt="">'
+        try:
+            payload = json.loads(_html.unescape(match.group(2)))
+        except json.JSONDecodeError:
+            return plain
+        spans = _figure_text_spans(payload)
+        if spans is None:
+            return plain
+        return (
+            f'<span class="figure-image" style="width:min(100%,{payload["w"]}px)">'
+            f"{plain}{spans}</span>"
+        )
+
+    return _FIGURE_TEXT_IMG_RE.sub(expand, document_html)
 
 
 def _denormalize_bbox(

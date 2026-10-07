@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence  # noqa: TC003 — beartype reads annotations
 from dataclasses import dataclass
 
 from PIL import Image  # noqa: TC002 — beartype reads annotations at runtime
@@ -25,6 +26,8 @@ from PIL import Image  # noqa: TC002 — beartype reads annotations at runtime
 from manuscribe.pipeline.block import _FIGURE_LABELS, Block
 from manuscribe.pipeline.figures import (
     _BBOX_NORM_MAX,
+    FigureTextLine,
+    FigureTextReader,
     ImageSink,
     _base64_src,
     _clamp_bbox,
@@ -229,6 +232,7 @@ def _figure_div_blocks(
     page_image: Image.Image,
     encode_src: ImageSink,
     source_page: int | None,
+    figure_text: FigureTextReader | None = None,
 ) -> list[Block]:
     """Blocks for one figure-labeled div: its content as a *sequence*, with the
     crop standing in for the image.
@@ -272,9 +276,17 @@ def _figure_div_blocks(
     x0, y0, x1, y1 = _clamp_bbox(_denormalize_bbox(div.bbox, page_image), page_image)
     figure: Block | None = None
     if x1 > x0 and y1 > y0:
+        text_lines: Sequence[FigureTextLine] = ()
+        if figure_text is not None and source_page is not None:
+            width, height = page_image.size
+            text_lines = figure_text(
+                source_page, (x0 / width, y0 / height, x1 / width, y1 / height)
+            )
         figure = Block.from_chandra_div(
             div.label,
-            _figure_html(page_image.crop((x0, y0, x1, y1)), None, encode_src),
+            _figure_html(
+                page_image.crop((x0, y0, x1, y1)), None, encode_src, text_lines
+            ),
             source_page=source_page,
         )
     else:
@@ -311,6 +323,7 @@ def parse_chandra_response(
     *,
     source_page: int | None = None,
     encode_src: ImageSink = _base64_src,
+    figure_text: FigureTextReader | None = None,
 ) -> list[Block]:
     """Parse one page's raw chandra-ocr-2 response into ``list[Block]``.
 
@@ -321,11 +334,17 @@ def parse_chandra_response(
     ``Block.from_chandra_div``); every other div becomes one ``Block`` in
     document order, except a figure-labeled one, which becomes its crop
     *together with* the blocks its content holds (:func:`_figure_div_blocks`).
+    ``figure_text``, when given, reads the text inside each figure crop for the
+    selectable overlay (:class:`~manuscribe.pipeline.figures.FigureTextLine`).
     """
     blocks: list[Block] = []
     for div in _iter_divs(raw):
         if div.label in _FIGURE_LABELS:
-            blocks.extend(_figure_div_blocks(div, page_image, encode_src, source_page))
+            blocks.extend(
+                _figure_div_blocks(
+                    div, page_image, encode_src, source_page, figure_text
+                )
+            )
             continue
         block = Block.from_chandra_div(
             div.label, _strip_img_tags(div.inner_html), source_page=source_page

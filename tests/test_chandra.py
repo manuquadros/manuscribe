@@ -218,6 +218,25 @@ class TestParseChandraResponse:
         assert blocks[0].kind is BlockKind.FIGURE
         assert blocks[0].html.startswith("<figure>")
 
+    def test_figure_text_reader_gets_the_crop_region_as_page_fractions(
+        self,
+    ) -> None:
+        # The reader re-renders the region from the PDF, so it must be exactly the
+        # clamped box the crop was cut from, as fractions of the page image.
+        regions: list[tuple[float, float, float, float]] = []
+
+        def reader(_page: int, region: tuple[float, float, float, float]) -> tuple[()]:
+            regions.append(region)
+            return ()
+
+        raw = (
+            '<div data-bbox="100 250 500 1200" data-label="Figure"><img alt="x"></div>'
+        )
+        parse_chandra_response(raw, _page(), source_page=3, figure_text=reader)
+        ((x0, y0, x1, y1),) = regions
+        assert (x0, y0, x1) == pytest.approx((0.1, 0.25, 0.5), abs=1e-3)
+        assert y1 == 1.0
+
     def test_fused_panel_label_split_out_of_figure_div(self) -> None:
         # The one exception found in the full spike run: a Diagram div bundling
         # a panel label and an image in one div.
@@ -515,7 +534,13 @@ def _assert_article_rendered(html: str) -> None:
     body = _body(html)
     assert "<h2>Introduction</h2>" in body
     assert "Body prose here." in body
-    assert '<figure><img src="data:image/png;base64,' in body
+    # The end-to-end dispatch test reads its figure's text, so the crop may sit
+    # inside the overlay wrapper; the crop itself is what this checks.
+    assert re.search(
+        r'<figure>(?:<span class="figure-image"[^>]*>)?'
+        r'<img src="data:image/png;base64,',
+        body,
+    )
     assert "Figure 1. A caption." in body
     assert "Journal of X" not in html
 
@@ -552,6 +577,27 @@ class TestAssembleChandraDocument:
         body = _body(_assemble_chandra_document([page], [_page()])[0])
         assert "Cut here" in body
         assert "&lt;" not in body
+
+    def test_figure_text_reader_overlays_each_figure_crop(self) -> None:
+        from manuscribe.pipeline.figures import FigureTextLine
+
+        calls: list[tuple[int, tuple[float, float, float, float]]] = []
+
+        def reader(
+            page: int, region: tuple[float, float, float, float]
+        ) -> tuple[FigureTextLine, ...]:
+            calls.append((page, region))
+            return (FigureTextLine("PtTRII", (0.1, 0.1, 0.4, 0.2), False),)
+
+        html, _, _ = _assemble_chandra_document(
+            [_AD_PAGE, _ARTICLE_PAGE], [_page(), _page()], figure_text=reader
+        )
+        # source_page counts from the first kept page, as the reader's
+        # first_page offset expects.
+        assert [page for page, _ in calls] == [0]
+        assert 'class="figure-text"' in html
+        assert ">PtTRII</span>" in html
+        assert "PtTRII" not in _assemble_chandra_document([_ARTICLE_PAGE], [_page()])[0]
 
     def test_leading_pages_to_skip_reads_html_headings(self) -> None:
         assert _leading_pages_to_skip_html([_AD_PAGE, _ARTICLE_PAGE]) == 1

@@ -35,14 +35,17 @@ from manuscribe.pipeline.classify import (
     _split_abstract_citation,
 )
 from manuscribe.pipeline.doi import _extract_doi
+from manuscribe.pipeline.figure_text import _figure_text_reader
 from manuscribe.pipeline.figures import (
     _CAPTION_LABEL_RE,
     _FIGURE_MERGE_GAP_FRAC,
     _FIGURE_NOTE_RE,
+    FigureTextReader,
     ImageSink,
     _base64_src,
     _cluster_figure_boxes,
     _denormalize_bbox,
+    _expand_figure_text,
     _figure_html,
     _file_image_writer,
     _is_bare_figure_label,
@@ -119,6 +122,11 @@ details.metadata > summary { cursor: pointer; font-weight: bold; color: #333;
 details.metadata[open] > summary { list-style: disclosure-open;
     margin-bottom: .4em; }
 figure { margin: 1.5em 0; }
+.figure-image { display: block; position: relative; container-type: inline-size; }
+.figure-image > img { display: block; width: 100%; }
+.figure-text { position: absolute; color: transparent; white-space: nowrap;
+    line-height: 1; overflow: hidden; }
+.figure-text.vertical { writing-mode: vertical-rl; transform: rotate(180deg); }
 figcaption { font-size: .875em; color: #555; }
 p.footnote { font-size: .8rem; color: #666; border-top: 1px solid #eee;
     padding-top: .3em; margin-top: .3em; }
@@ -600,7 +608,9 @@ _CONTENT_ATTRIBUTES: dict[str, set[str]] = {
     "td": {"colspan", "rowspan"},
     "th": {"colspan", "rowspan"},
     "ol": {"start"},
-    "img": {"src", "alt"},
+    # data-figure-text: the figure-text payload figures._figure_html attaches,
+    # expanded into spans only after this pass (figures._expand_figure_text).
+    "img": {"src", "alt", "data-figure-text"},
 }
 # The only content-level class manuscribe itself emits (classify.py/merge.py/
 # tables/recover.py footnote paragraphs); anything else stays unstyled rather than
@@ -871,17 +881,25 @@ def _assemble_chandra_document(
     images: list[Image.Image],
     encode_image: ImageSink = _base64_src,
     start: int | None = None,
+    figure_text: FigureTextReader | None = None,
 ) -> tuple[str, str, str]:
     """:func:`_assemble_document` for chandra-ocr-2 responses: each page's labeled
     div-tree is parsed straight into blocks (``pipeline.chandra``) and handed to the
     same engine-agnostic tail.  None of the markdown-shaped page passes or text-layer
-    recovery passes apply — chandra pre-labels tables and figures itself."""
+    recovery passes apply — chandra pre-labels tables and figures itself.
+
+    ``figure_text`` (``None`` keeps this core model-free) reads each figure's
+    text for the selectable overlay; its ``source_page`` counts from ``start``."""
     if start is None:
         start = _leading_pages_to_skip_html(pages_raw)
     return _assemble_pages(
         [
             parse_chandra_response(
-                raw, img, source_page=page_idx, encode_src=encode_image
+                raw,
+                img,
+                source_page=page_idx,
+                encode_src=encode_image,
+                figure_text=figure_text,
             )
             for page_idx, (raw, img) in enumerate(
                 zip(pages_raw[start:], images[start:], strict=True)
@@ -1004,7 +1022,7 @@ def _assemble_pages(pages: list[list[Block]]) -> tuple[str, str, str]:
         ),
         body="\n".join(_sanitize_content_html(part.html) for part in body),
     )
-    return html, title, byline
+    return _expand_figure_text(html), title, byline
 
 
 def _assemble_html(
@@ -1180,7 +1198,11 @@ def lightonocr_pdf_to_document(
             )
         if ocr.engine is OcrEngine.CHANDRA:
             html, title, byline = _assemble_chandra_document(
-                pages_raw, images, encode_image, start=start
+                pages_raw,
+                images,
+                encode_image,
+                start=start,
+                figure_text=_figure_text_reader(Path(pdf_path), ocr, start),
             )
         else:
             html, title, byline = _assemble_document(

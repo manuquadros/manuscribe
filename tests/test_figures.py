@@ -1429,3 +1429,80 @@ class TestFigureRecoveryOrchestration:
         # the module's safety contract holds: a spurious candidate injects no figure.
         assert calls  # the crops were attempted
         assert "![image]" not in "\n".join(out)
+
+
+class TestFigureTextOverlay:
+    """Figure-text lines ride on the ``<img>`` as an attribute through the block
+    stream and become positioned spans only after sanitizing."""
+
+    @staticmethod
+    def _html(lines: tuple[object, ...]) -> str:
+        from manuscribe.pipeline.figures import _figure_html
+
+        return _figure_html(
+            Image.new("RGB", (400, 200)), None, lambda _b, _m: "fig.png", lines
+        )
+
+    def test_lines_expand_to_escaped_positioned_spans(self) -> None:
+        from manuscribe.pipeline.assemble import _sanitize_content_html
+        from manuscribe.pipeline.figures import FigureTextLine, _expand_figure_text
+
+        html = self._html(
+            (
+                FigureTextLine('<b>"T&RII"', (0.1, 0.2, 0.5, 0.3), False),
+                FigureTextLine("Relative", (0.0, 0.1, 0.05, 0.9), True),
+            )
+        )
+        out = _expand_figure_text(_sanitize_content_html(html))
+        assert '<span class="figure-image" style="width:min(100%,400px)">' in out
+        assert '<img src="fig.png" alt="">' in out
+        assert "data-figure-text" not in out
+        assert (
+            '<span class="figure-text" style="left:10.00%;top:20.00%;'
+            "width:40.00%;height:10.00%;"
+        ) in out
+        assert "&lt;b&gt;&quot;T&amp;RII&quot;</span>" in out
+        assert '<span class="figure-text vertical"' in out
+        # Glyph height is the vertical line's box width (5% of the overlay).
+        assert 'font-size:4.000cqw">Relative</span>' in out
+
+    def test_overlay_text_is_not_block_visible_text(self) -> None:
+        # A figure crop routinely contains its own printed caption; the overlay must
+        # not make the figure block look like a caption to the block-stream passes.
+        from manuscribe.pipeline.block import Block
+        from manuscribe.pipeline.figures import FigureTextLine
+
+        block = Block.of(
+            self._html(
+                (FigureTextLine("Figure 4. Activity", (0.0, 0.0, 1.0, 0.1), False),)
+            )
+        )
+        assert block.visible_text == ""
+        assert block.caption_label is None
+
+    def test_no_lines_leaves_the_figure_unchanged(self) -> None:
+        from manuscribe.pipeline.figures import _expand_figure_text
+
+        html = self._html(())
+        assert html == '<figure><img src="fig.png" alt=""></figure>'
+        assert _expand_figure_text(html) == html
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "not json",
+            '{"w": 0, "h": 1, "lines": []}',
+            '{"w": 4, "h": 1, "lines": [[0, 0, 2, 1, false, "x"]]}',
+            '{"w": 4, "h": 1, "lines": [[0, 0, 1, 1, "no", "x"]]}',
+            '{"w": 4, "h": 1, "lines": [[0, 0, 1, 1, false, 5]]}',
+        ],
+    )
+    def test_malformed_payload_drops_the_overlay_not_the_image(
+        self, payload: str
+    ) -> None:
+        import html as _html
+
+        from manuscribe.pipeline.figures import _expand_figure_text
+
+        img = f'<img src="f.png" alt="" data-figure-text="{_html.escape(payload)}">'
+        assert _expand_figure_text(img) == '<img src="f.png" alt="">'

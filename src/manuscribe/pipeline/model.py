@@ -654,6 +654,27 @@ def _decode_loop_retry_budget(onset: int, content: str, first_pass_budget: int) 
     return onset_tokens + _DECODE_LOOP_RETRY_HEADROOM_TOKENS
 
 
+def _encode_png(image: Image.Image) -> str:
+    """``image`` as the base64 PNG payload of an OCR request."""
+    buffer = io.BytesIO()
+    # compress_level=1 over the default 6: the upload destination is loopback
+    # (127.0.0.1 -> vLLM), so zlib effort buys no transfer time but ~2x the encode
+    # cost, which is GIL-bound across the concurrent _ocr_pages workers.  PNG is
+    # lossless, so the server decodes pixel-identical input and the OCR is unchanged.
+    image.save(buffer, format="PNG", compress_level=1)
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def _ocr_line(image: Image.Image, ocr: OcrModel, max_new_tokens: int) -> str:
+    """OCR one text-line crop: a single request, its response kept as-is.
+
+    Unlike :func:`_ocr_page` there is no retry on ``finish_reason == "length"``:
+    a single line that fills a small budget is a decode loop, not a dense page
+    with a tail worth recovering, and a full-window retry would only spend the
+    request timeout reproducing it."""
+    return _post_ocr_page(_encode_png(image), ocr, max_new_tokens)[0]
+
+
 def _ocr_page(
     image: Image.Image, ocr: OcrModel, max_new_tokens: int | None = None
 ) -> str:
@@ -691,13 +712,7 @@ def _ocr_page(
         if max_new_tokens is None
         else max_new_tokens
     )
-    buffer = io.BytesIO()
-    # compress_level=1 over the default 6: the upload destination is loopback
-    # (127.0.0.1 -> vLLM), so zlib effort buys no transfer time but ~2x the encode
-    # cost, which is GIL-bound across the concurrent _ocr_pages workers.  PNG is
-    # lossless, so the server decodes pixel-identical input and the OCR is unchanged.
-    image.save(buffer, format="PNG", compress_level=1)
-    encoded = base64.b64encode(buffer.getvalue()).decode()
+    encoded = _encode_png(image)
     content, finish_reason, prompt_tokens = _post_ocr_page(encoded, ocr, budget)
     if finish_reason != "length" or prompt_tokens is None:
         return content

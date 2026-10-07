@@ -37,6 +37,38 @@ def _page_render_scale(width_pt: float, height_pt: float) -> float:
     return min(_RENDER_SCALE, _OCR_MAX_LONG_SIDE / max(width_pt, height_pt))
 
 
+def _render_region(
+    pdf_path: Path,
+    page_index: int,
+    region: tuple[float, float, float, float],
+    long_side: int,
+) -> Image.Image:
+    """Render one page region — ``(x0, y0, x1, y1)`` as fractions of the page,
+    origin top-left — at ``long_side`` pixels, capped at 600 DPI.
+
+    The page images sent to the model are sized to its budget, too coarse for a
+    figure's small print; this re-rasterizes just the region from the PDF."""
+    try:
+        pdf = pdfium.PdfDocument(str(pdf_path))
+    except (pdfium.PdfiumError, FileNotFoundError) as exc:
+        raise PdfInputError(f"could not open PDF: {pdf_path}") from exc
+    try:
+        page = pdf[page_index]
+        width, height = page.get_size()
+        x0, y0, x1, y1 = region
+        span = max((x1 - x0) * width, (y1 - y0) * height)
+        scale = min(long_side / span, 600 / 72) if span > 0 else _RENDER_SCALE
+        # pdfium crops after applying /Rotate, in the rendered orientation —
+        # the same orientation the page images (and so `region`) are in.
+        crop = (x0 * width, (1 - y1) * height, (1 - x1) * width, y0 * height)
+        image: Image.Image = page.render(scale=scale, crop=crop).to_pil()
+        return image.convert("RGB")
+    except pdfium.PdfiumError as exc:
+        raise PdfInputError(f"could not render PDF: {pdf_path}") from exc
+    finally:
+        pdf.close()
+
+
 def _render_page_images(pdf_path: Path) -> list[Image.Image]:
     """Render every page to an RGB image, long side ≤ ``_OCR_MAX_LONG_SIDE``.
 

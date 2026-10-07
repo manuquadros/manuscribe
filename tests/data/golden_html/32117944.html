@@ -29,6 +29,11 @@ details.metadata > summary { cursor: pointer; font-weight: bold; color: #333;
 details.metadata[open] > summary { list-style: disclosure-open;
     margin-bottom: .4em; }
 figure { margin: 1.5em 0; }
+.figure-image { display: block; position: relative; container-type: inline-size; }
+.figure-image > img { display: block; width: 100%; }
+.figure-text { position: absolute; color: transparent; white-space: nowrap;
+    line-height: 1; overflow: hidden; }
+.figure-text.vertical { writing-mode: vertical-rl; transform: rotate(180deg); }
 figcaption { font-size: .875em; color: #555; }
 p.footnote { font-size: .8rem; color: #666; border-top: 1px solid #eee;
     padding-top: .3em; margin-top: .3em; }

@@ -334,6 +334,45 @@ no div warns rather than
 rendering silently blank; an empty one does not, since skipped leading pages are
 legitimately padded with ``""``.
 
+Figure text: geometry from a detector, words from the reader that reads best
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the chandra path, every figure carries a transparent text overlay so its labels
+can be selected and found by in-page search
+(:mod:`~manuscribe.pipeline.figure_text`).  No engine served by vLLM reports where
+a figure's text sits: LightOnOCR boxes only whole figures, and chandra gives
+per-label boxes only when it happens to answer a crop in layout mode, which nothing
+in the request selects (sent whole charts, it answered with chart JSON instead; sent
+gene maps, with prose that invented relations).  So the split is fixed:
+
+* **Where the lines are** comes from RapidOCR's bundled PP-OCR text-line detector,
+  run locally on CPU over the figure region re-rendered from the PDF.  The page
+  images sized to the model's budget are too coarse for figure print: at that size
+  chandra read ``DsTRII`` as ``DSTRM``.  PaddleOCR runs the same detector family
+  but cannot be a dependency, because ``paddlex`` pins ``numpy<2.4``.
+* **What each line says** comes from chandra reading the line's own crop, rotated
+  upright when the box is a vertical axis title.  On the evaluation figures it was
+  the best reader: it fixed PaddleOCR's ``TRIl`` for ``TRII`` on every sibling-gene
+  label and every garbled rotated title, and kept sub- and superscripts.  It was
+  better than LightOnOCR too, which garbles short tokens into math mode and loops.
+* **Not from a whole-figure transcript.**  Correcting the detector's lines by
+  fuzzy-matching them against chandra's page-pass figure text was tried and
+  rejected: the page pass had already collapsed every ``TRII`` in a tree to
+  ``TRI``, so matching pushed near-misses onto the sibling gene, 20 wrong for 1
+  right.
+* **The local recognizer is the fallback**, used where chandra answers a label on
+  a coloured shape with a description of it ("The logo for IsfD…") instead of the
+  text.
+
+The overlay is an addition to a figure that is already placed, so a failure
+anywhere in it — the server, the detector, the render — declines that figure's
+overlay and never the document.  Its lines travel through the block stream as a
+JSON attribute on the ``<img>`` and become spans only after the content sanitizer
+(:func:`~manuscribe.pipeline.figures._expand_figure_text`).  An attribute is no
+part of a block's visible text, so a crop that contains its own printed
+"Figure 4" caption cannot make the figure look like a caption to the block-stream
+passes.
+
 Other deliberate choices
 ------------------------
 

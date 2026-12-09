@@ -554,6 +554,33 @@ class TestLightonAssembly:
         assert "<h1>The Real Title</h1>" in html
         assert "Article" not in _header_h1(html)
 
+    def test_section_heading_is_never_the_title(self) -> None:
+        from manuscribe.pipeline.classify import _classify_parts
+
+        for section in (
+            "Materials and methods",
+            "2. Materials and Methods",
+            "Results",
+            "References",
+        ):
+            meta = _classify_parts(
+                _as_blocks(
+                    [
+                        "<p>The real title, not emitted as a heading</p>",
+                        f"<h2>{section}</h2>",
+                        "<p>Prose.</p>",
+                        "<h3>2.1 Plant material</h3>",
+                        "<p>More prose.</p>",
+                    ]
+                )
+            )
+            assert meta.title_html == "", section
+            assert "<h3>2.1 Plant material</h3>" in meta.body
+
+    def test_untitled_header_when_only_section_headings(self) -> None:
+        md = "Prose.\n\n## Materials and methods\n\nText.\n\n### Plant material\n\nX."
+        assert _header_h1(_run_lighton([md])) == "Untitled"
+
     def test_byline_extracted_and_dropped_from_body(self) -> None:
         md = "# A Study of Things\n\nJane Doe¹\n\n## Abstract\n\nThe abstract body."
         html = _run_lighton([md])

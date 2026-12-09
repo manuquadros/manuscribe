@@ -348,9 +348,21 @@ _PERSONAL_NAME_WORD_RE = re.compile(r"^(?:[A-Z]\.?|[A-Z][a-z’'-]+|(?:[A-Z]\.){
 _PERSONAL_NAME_MAX_WORDS = 5
 
 
+# Section names an article title never is on its own.  The bare IMRaD words sit
+# here, not in ``_TOP_LEVEL_SECTION_NAMES``, because that set also drives heading
+# re-levelling, where a bare "Results" may be a real subsection.
+_NON_TITLE_SECTION_NAMES = frozenset({"methods", "results", "discussion"})
+
+
 def _is_title_heading(inner: str) -> bool:
     plain = _visible_text_folded(inner)
-    return plain not in _DOCUMENT_TYPE_LABELS and not _ARTICLE_HEADING_RE.match(plain)
+    name = _SECTION_NUMBER_RE.sub("", plain)
+    return (
+        plain not in _DOCUMENT_TYPE_LABELS
+        and not _ARTICLE_HEADING_RE.match(plain)
+        and name not in _TOP_LEVEL_SECTION_NAMES
+        and name not in _NON_TITLE_SECTION_NAMES
+    )
 
 
 _MASTHEAD_MAX_WORDS = 4
@@ -558,7 +570,9 @@ def _is_body_footnote(inner_p: str, seen_body_heading: bool) -> bool:
 def _classify_heading(
     state: _ClassifyState, level: int, inner: str, part: str, parts: list[str], idx: int
 ) -> None:
-    if not state.title_html:
+    # Title search ends at the first body section: a heading after it is a
+    # subsection, never the title the page failed to emit as a heading.
+    if not state.title_html and not state.seen_body_heading:
         # A masthead / running head ("PLOS ONE", which may sit above a "RESEARCH
         # ARTICLE" doc-type label) is dropped only when the real title heading
         # follows it in the leading heading run; a section heading like "Abstract"

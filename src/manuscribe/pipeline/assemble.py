@@ -994,14 +994,16 @@ def _assemble_pages(pages: list[list[Block]]) -> tuple[str, str, str]:
     if license_footer is not None:
         metadata = metadata + [Block.of(license_footer)]
 
-    title_html = _sanitize_content_html(meta.title_html) or "Untitled"
+    title_html = _sanitize_content_html(meta.title_html)
     byline_html = _sanitize_content_html(meta.byline_html)
     # markdown-it entity-escapes the header HTML (`&` → `&amp;`), so unescape the
     # tag-stripped text back to the reader-visible title/byline a consumer stores.
     # Derived from the sanitized HTML so a stripped <script>'s inner text can't leak
     # into the plain-text title/byline the Hub stores even though the rendered HTML
     # dropped it.  The shell re-escapes this same string for <title>, so the tab and
-    # the returned title cannot spell one title two ways.
+    # the returned title cannot spell one title two ways — except that the "Untitled"
+    # fallback is the shell's alone: the returned title stays "" so a consumer can
+    # tell "no title found" from a real title and fall back to its own record.
     # Whitespace runs collapse to single spaces: a byline wrapped over several source
     # lines renders as markdown-it's hard-break `<br>\n`, and `_byline_html` rewrites
     # only the tag, so the newline survives the flatten and a consumer splitting the
@@ -1011,8 +1013,8 @@ def _assemble_pages(pages: list[list[Block]]) -> tuple[str, str, str]:
     title = " ".join(_html.unescape(_visible_text(title_html)).split())
     byline = " ".join(_html.unescape(_visible_text(byline_html)).split())
     html = _document_shell(
-        title_html=title_html,
-        title_text=title,
+        title_html=title_html or "Untitled",
+        title_text=title or "Untitled",
         byline_html=byline_html,
         abstract=_abstract_section(
             [_sanitize_content_html(part.html) for part in abstract]

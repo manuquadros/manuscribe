@@ -581,6 +581,15 @@ class TestLightonAssembly:
         md = "Prose.\n\n## Materials and methods\n\nText.\n\n### Plant material\n\nX."
         assert _header_h1(_run_lighton([md])) == "Untitled"
 
+    def test_no_title_returns_empty_plain_title(self) -> None:
+        from manuscribe.pipeline.assemble import _assemble_document
+
+        md = "Prose.\n\n## Materials and methods\n\nText.\n\n### Plant material\n\nX."
+        html, title, _ = _assemble_document([md], [_fake_image(1190, 1540)])
+        assert title == ""
+        assert _header_h1(html) == "Untitled"
+        assert "<title>Untitled</title>" in html
+
     def test_byline_extracted_and_dropped_from_body(self) -> None:
         md = "# A Study of Things\n\nJane Doe¹\n\n## Abstract\n\nThe abstract body."
         html = _run_lighton([md])
